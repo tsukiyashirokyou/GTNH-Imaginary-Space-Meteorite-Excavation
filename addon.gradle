@@ -2,3 +2,8 @@
 tasks.matching { it.name == 'shadeDowngradedApi' }.configureEach {
     shadePath = 'com/kyou/imaginaryspacemeteoriteexcavation/internal/jvmdg/'
 }
+
+// Release isolated Forge/AE2 registries between groups of tests without raising the worker heap limit.
+tasks.named('test', Test) {
+    forkEvery = 8
+}

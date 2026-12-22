@@ -2,7 +2,10 @@ package com.kyou.imaginaryspacemeteoriteexcavation.processing.runtime;
 
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import net.minecraft.item.ItemStack;
@@ -12,13 +15,21 @@ import net.minecraftforge.fluids.FluidStack;
 import com.kyou.imaginaryspacemeteoriteexcavation.meteor.runtime.ItemIdentity;
 import com.kyou.imaginaryspacemeteoriteexcavation.processing.ProcessingPorts;
 
+import bartworks.common.tileentities.tiered.MTEHumongousInputHatch;
+import ggfab.mte.MTELinkedInputBus;
 import gregtech.api.enums.ItemList;
 import gregtech.api.metatileentity.implementations.MTEHatchInput;
 import gregtech.api.metatileentity.implementations.MTEHatchInputBus;
+import gregtech.api.metatileentity.implementations.MTEHatchInputBusCompressed;
 import gregtech.api.metatileentity.implementations.MTEHatchInputBusDebug;
 import gregtech.api.metatileentity.implementations.MTEHatchInputDebug;
+import gregtech.api.metatileentity.implementations.MTEHatchMultiInput;
+import gregtech.api.metatileentity.implementations.MTEHatchQuadrupleHumongous;
+import gregtech.common.tileentities.machines.MTEHatchInputBusME;
+import gregtech.common.tileentities.machines.MTEHatchInputME;
+import gtPlusPlus.xmod.gregtech.api.metatileentity.implementations.MTEHatchSuperBusInput;
 
-/** Local storage plus native debug offers; never drains remote ME/dual or unknown multi-fluid inventory. */
+/** Local stacks, native recipe-check references and non-consuming debug offers. */
 public final class LocalStartResources implements ProcessingPorts.Resources {
 
     private final List<Supplier<ItemStack>> itemCells;
@@ -27,32 +38,47 @@ public final class LocalStartResources implements ProcessingPorts.Resources {
     private final BitSet virtualFluids;
     private final Fluid drilling;
     private final Runnable markDirty;
+    private final NativeInputChecks checks;
 
     private LocalStartResources(List<Supplier<ItemStack>> itemCells, BitSet virtualItems,
-        List<Supplier<FluidStack>> fluidCells, BitSet virtualFluids, Fluid drilling, Runnable markDirty) {
+        List<Supplier<FluidStack>> fluidCells, BitSet virtualFluids, Fluid drilling, NativeInputChecks checks,
+        Runnable markDirty) {
         this.itemCells = itemCells;
         this.virtualItems = virtualItems;
         this.fluidCells = fluidCells;
         this.virtualFluids = virtualFluids;
         this.drilling = drilling;
+        this.checks = checks;
         this.markDirty = markDirty;
     }
 
     public static boolean supportsItemBus(MTEHatchInputBus bus) {
-        return bus != null
-            && (bus.getClass() == MTEHatchInputBus.class || bus.getClass() == MTEHatchInputBusDebug.class);
+        if (bus == null) return false;
+        Class<?> type = bus.getClass();
+        return type == MTEHatchInputBus.class || type == MTEHatchInputBusDebug.class
+            || type == MTEHatchInputBusME.class
+            || type == MTEHatchInputBusCompressed.class
+            || type == MTEHatchSuperBusInput.class
+            || type == MTELinkedInputBus.class;
     }
 
     public static boolean supportsFluidHatch(MTEHatchInput hatch) {
-        return hatch != null
-            && (hatch.getClass() == MTEHatchInput.class || hatch.getClass() == MTEHatchInputDebug.class);
+        if (hatch == null) return false;
+        Class<?> type = hatch.getClass();
+        return type == MTEHatchInput.class || type == MTEHatchInputDebug.class
+            || type == MTEHumongousInputHatch.class
+            || type == MTEHatchMultiInput.class
+            || type == MTEHatchQuadrupleHumongous.class
+            || type == MTEHatchInputME.class;
     }
 
-    /** Debug exposes phantom slots 0..15 and moves its physical circuit to virtual slot 16. */
+    /** During recipe checks both debug and stocking buses move the physical circuit behind their offers. */
     public static int recipeCircuitSlot(MTEHatchInputBus bus) {
+        if (bus instanceof MTEHatchInputBusME me) return MTEHatchInputBusME.SLOT_COUNT + me.getCircuitSlot();
         return bus.getClass() == MTEHatchInputBusDebug.class ? bus.getSizeInventory() - 1 : bus.getCircuitSlot();
     }
 
+    /** For recipe-aware hatches this view is valid only inside GT's start/endRecipeProcessing pair. */
     public static LocalStartResources ordinary(List<MTEHatchInputBus> busses, List<MTEHatchInput> hatches) {
         List<MTEHatchInputBus> localBusses = new ArrayList<>(busses);
         List<MTEHatchInput> localHatches = new ArrayList<>(hatches);
@@ -60,10 +86,16 @@ public final class LocalStartResources implements ProcessingPorts.Resources {
         BitSet virtual = new BitSet();
         List<Supplier<FluidStack>> fluids = new ArrayList<>();
         BitSet virtualFluid = new BitSet();
+        NativeInputChecks checks = new NativeInputChecks();
         for (MTEHatchInputBus bus : localBusses) {
-            if (!supportsItemBus(bus))
-                throw new UnsupportedOperationException("Unsupported item input bus: " + bus.getClass()
+            if (!supportsItemBus(bus)) throw new UnsupportedOperationException(
+                "Unsupported item input bus: " + bus.getClass()
                     .getName());
+            if (bus instanceof MTEHatchInputBusME me) {
+                checks.addStockingBus(me, items);
+                continue;
+            }
+            if (bus instanceof MTEHatchInputBusCompressed compressed) checks.addCompressedBus(compressed);
             int circuit = recipeCircuitSlot(bus);
             for (int slot = 0; slot < bus.getSizeInventory(); slot++) {
                 if (slot == circuit) continue;
@@ -73,11 +105,17 @@ public final class LocalStartResources implements ProcessingPorts.Resources {
             }
         }
         for (MTEHatchInput hatch : localHatches) {
-            if (!supportsFluidHatch(hatch))
-                throw new UnsupportedOperationException("Unsupported fluid input hatch: " + hatch.getClass()
+            if (!supportsFluidHatch(hatch)) throw new UnsupportedOperationException(
+                "Unsupported fluid input hatch: " + hatch.getClass()
                     .getName());
-            if (hatch.getClass() == MTEHatchInputDebug.class) {
-                MTEHatchInputDebug debug = (MTEHatchInputDebug) hatch;
+            if (hatch instanceof MTEHatchInputME me) {
+                checks.addStockingHatch(me, fluids);
+            } else if (hatch instanceof MTEHatchMultiInput multi) {
+                for (int slot = 0; slot < multi.getMaxType(); slot++) {
+                    final int index = slot;
+                    fluids.add(() -> multi.getFluid(index));
+                }
+            } else if (hatch instanceof MTEHatchInputDebug debug) {
                 // Native getStoredFluids exposes every configured debug slot, not only getFluid()'s first one.
                 for (int slot = 0; slot < debug.getFluidList().length; slot++) {
                     final int index = slot;
@@ -94,7 +132,7 @@ public final class LocalStartResources implements ProcessingPorts.Resources {
                 fluids.add(hatch::getFluid);
             }
         }
-        return new LocalStartResources(items, virtual, fluids, virtualFluid, ItemList.sDrillingFluid, () -> {
+        return new LocalStartResources(items, virtual, fluids, virtualFluid, ItemList.sDrillingFluid, checks, () -> {
             for (MTEHatchInputBus bus : localBusses) bus.markDirty();
             for (MTEHatchInput hatch : localHatches) hatch.markDirty();
         });
@@ -112,7 +150,14 @@ public final class LocalStartResources implements ProcessingPorts.Resources {
             final int index = i;
             fluidCells.add(() -> fluids[index]);
         }
-        return new LocalStartResources(itemCells, new BitSet(), fluidCells, new BitSet(), drilling, dirty);
+        return new LocalStartResources(
+            itemCells,
+            new BitSet(),
+            fluidCells,
+            new BitSet(),
+            drilling,
+            new NativeInputChecks(),
+            dirty);
     }
 
     @Override
@@ -133,6 +178,7 @@ public final class LocalStartResources implements ProcessingPorts.Resources {
         private long liters;
 
         private LocalSnapshot(String focus) {
+            Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
             for (int i = 0; i < itemRefs.length; i++) {
                 ItemStack stack = itemCells.get(i)
                     .get();
@@ -142,9 +188,7 @@ public final class LocalStartResources implements ProcessingPorts.Resources {
                 if (stack.stackSize < 0) throw new UnsupportedOperationException("Negative input stack");
                 focusCells[i] = stack.stackSize > 0 && focus.equals(ItemIdentity.focusSignature(stack));
                 if (focusCells[i]) focuses = Math.addExact(focuses, stack.stackSize);
-                for (int previous = 0; previous < i; previous++) {
-                    if (stack == itemRefs[previous]) throw new UnsupportedOperationException("Aliased item storage");
-                }
+                if (!seen.add(stack)) throw new UnsupportedOperationException("Aliased item storage");
             }
             FluidStack expected = new FluidStack(drilling, 1);
             for (int i = 0; i < fluidRefs.length; i++) {
@@ -156,9 +200,7 @@ public final class LocalStartResources implements ProcessingPorts.Resources {
                 if (stack.amount < 0) throw new UnsupportedOperationException("Negative input fluid");
                 drillingCells[i] = stack.isFluidEqual(expected);
                 if (drillingCells[i]) liters = Math.addExact(liters, stack.amount);
-                for (int previous = 0; previous < i; previous++) {
-                    if (stack == fluidRefs[previous]) throw new UnsupportedOperationException("Aliased fluid storage");
-                }
+                if (!seen.add(stack)) throw new UnsupportedOperationException("Aliased fluid storage");
             }
         }
 
@@ -197,7 +239,7 @@ public final class LocalStartResources implements ProcessingPorts.Resources {
 
                 @Override
                 public boolean unchanged() {
-                    if (applied) return false;
+                    if (applied || !checks.canCommit(itemDebits, fluidDebits)) return false;
                     for (int i = 0; i < itemRefs.length; i++) {
                         ItemStack current = itemCells.get(i)
                             .get();
@@ -219,7 +261,7 @@ public final class LocalStartResources implements ProcessingPorts.Resources {
                 public void apply() {
                     if (applied) throw new IllegalStateException("Local debit already applied");
                     applied = true;
-                    // No callback or possibly-partial native drain between LP deduction and these local field writes.
+                    // GT consumes the changed ME/compressed references once in endRecipeProcessing.
                     for (int i = 0; i < itemRefs.length; i++) {
                         if (!virtualItems.get(i) && itemDebits[i] > 0) itemRefs[i].stackSize -= itemDebits[i];
                     }

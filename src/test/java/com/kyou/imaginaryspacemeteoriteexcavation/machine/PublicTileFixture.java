@@ -2,6 +2,7 @@ package com.kyou.imaginaryspacemeteoriteexcavation.machine;
 
 import java.lang.reflect.Proxy;
 
+import appeng.api.networking.security.IActionHost;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.MetaTileEntity;
 import gregtech.api.util.shutdown.ShutDownReason;
@@ -18,7 +19,7 @@ public final class PublicTileFixture {
     public IGregTechTileEntity bind(MetaTileEntity meta) {
         IGregTechTileEntity tile = (IGregTechTileEntity) Proxy.newProxyInstance(
             getClass().getClassLoader(),
-            new Class<?>[] { IGregTechTileEntity.class },
+            new Class<?>[] { IGregTechTileEntity.class, IActionHost.class },
             (proxy, method, args) -> {
                 switch (method.getName()) {
                     case "getMetaTileEntity":

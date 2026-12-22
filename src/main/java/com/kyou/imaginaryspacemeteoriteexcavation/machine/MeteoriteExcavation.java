@@ -83,6 +83,7 @@ import gregtech.api.structure.error.StructureErrorRegistry;
 import gregtech.api.util.MultiblockTooltipBuilder;
 import gregtech.api.util.shutdown.ShutDownReason;
 import gregtech.common.gui.modularui.multiblock.base.MTEMultiBlockBaseGui;
+import gregtech.common.tileentities.machines.IRecipeProcessingAwareHatch;
 import mcp.mobius.waila.api.IWailaConfigHandler;
 import mcp.mobius.waila.api.IWailaDataAccessor;
 
@@ -109,6 +110,7 @@ public final class MeteoriteExcavation extends MTEExtendedPowerMultiBlockBase<Me
     private int lastBatch;
     private long lastKept, lastVoided, lastDrilling, lastLp = -1;
     private boolean freeOrb;
+    private boolean nativeInputsOpen;
     private NBTBase invalidCycleTag;
     private String outputSummary = "";
     private String inputDiagnostic = "";
@@ -211,6 +213,8 @@ public final class MeteoriteExcavation extends MTEExtendedPowerMultiBlockBase<Me
             .addInfo("Standard meteorite expectations; final block items, floor after batching.")
             .addInfo("3072 EU/t base, perfect overclocking and native 128-tick batching.")
             .addInfo("Focus + LP + 1 L drilling fluid per pre-filter item are charged at start.")
+            .addInfo("Accepts stocking ME buses and hatches (both tiers), compressed and quantum buses,")
+            .addInfo("linked and super buses, multi-fluid and humongous input hatches.")
             .addInfo("Output blockage retains completed items. Power loss discards unfinished yield.")
             .addInfo("Power switch pauses. Normal saves and controller drops preserve the paid plan.")
             .addInfo("Native ordinary/compressed/ME output; no void or overflow cells in the ME bus.")
@@ -246,6 +250,18 @@ public final class MeteoriteExcavation extends MTEExtendedPowerMultiBlockBase<Me
     @Override
     public ITexture getCasingTexture() {
         return Textures.BlockIcons.getCasingTextureForId(CASING_TEXTURE);
+    }
+
+    @Override
+    public void startRecipeProcessing() {
+        super.startRecipeProcessing();
+        nativeInputsOpen = true;
+    }
+
+    @Override
+    public void endRecipeProcessing() {
+        nativeInputsOpen = false;
+        super.endRecipeProcessing();
     }
 
     @Override
@@ -391,24 +407,34 @@ public final class MeteoriteExcavation extends MTEExtendedPowerMultiBlockBase<Me
     }
 
     private void verifyLocalInputs() {
+        // Outside the native pair ME getters can expose configuration samples instead of consumable offers.
+        if (!nativeInputsOpen && (mInputBusses.stream()
+            .anyMatch(IRecipeProcessingAwareHatch.class::isInstance)
+            || mInputHatches.stream()
+                .anyMatch(IRecipeProcessingAwareHatch.class::isInstance)))
+            throw new UnsupportedOperationException("Input check outside native recipe processing");
         Set<MTEHatch> unique = Collections.newSetFromMap(new IdentityHashMap<>());
         for (MTEHatchInputBus bus : mInputBusses) {
-            if (!LocalStartResources.supportsItemBus(bus))
-                throw new UnsupportedOperationException("Unsupported item input bus: " + bus.getClass()
+            if (!LocalStartResources.supportsItemBus(bus)) throw new UnsupportedOperationException(
+                "Unsupported item input bus: " + bus.getClass()
                     .getName());
-            if (!bus.isValid()) throw new UnsupportedOperationException("Invalid item input bus: " + bus.getClass()
-                .getName());
-            if (!unique.add(bus)) throw new UnsupportedOperationException("Duplicate item input bus: " + bus.getClass()
-                .getName());
+            if (!bus.isValid()) throw new UnsupportedOperationException(
+                "Invalid item input bus: " + bus.getClass()
+                    .getName());
+            if (!unique.add(bus)) throw new UnsupportedOperationException(
+                "Duplicate item input bus: " + bus.getClass()
+                    .getName());
         }
         for (MTEHatchInput hatch : mInputHatches) {
-            if (!LocalStartResources.supportsFluidHatch(hatch))
-                throw new UnsupportedOperationException("Unsupported fluid input hatch: " + hatch.getClass()
+            if (!LocalStartResources.supportsFluidHatch(hatch)) throw new UnsupportedOperationException(
+                "Unsupported fluid input hatch: " + hatch.getClass()
                     .getName());
-            if (!hatch.isValid()) throw new UnsupportedOperationException("Invalid fluid input hatch: " + hatch.getClass()
-                .getName());
-            if (!unique.add(hatch)) throw new UnsupportedOperationException("Duplicate fluid input hatch: " + hatch.getClass()
-                .getName());
+            if (!hatch.isValid()) throw new UnsupportedOperationException(
+                "Invalid fluid input hatch: " + hatch.getClass()
+                    .getName());
+            if (!unique.add(hatch)) throw new UnsupportedOperationException(
+                "Duplicate fluid input hatch: " + hatch.getClass()
+                    .getName());
         }
         for (MTEHatch hatch : mEnergyHatches) {
             if (!unique.add(hatch)) throw new UnsupportedOperationException("Duplicate energy input");

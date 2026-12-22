@@ -4,11 +4,13 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import net.minecraft.block.Block;
 import net.minecraft.item.Item;
@@ -33,8 +35,11 @@ import com.kyou.imaginaryspacemeteoriteexcavation.processing.PreparedProcess;
 import com.kyou.imaginaryspacemeteoriteexcavation.processing.ProcessFailure;
 import com.kyou.imaginaryspacemeteoriteexcavation.processing.ProcessingPorts;
 import com.kyou.imaginaryspacemeteoriteexcavation.processing.runtime.LocalStartResources;
+import com.kyou.imaginaryspacemeteoriteexcavation.processing.runtime.NativeInputChecksAssertions;
 import com.kyou.imaginaryspacemeteoriteexcavation.processing.runtime.NativePowerSupply;
 
+import bartworks.common.tileentities.tiered.MTEHumongousInputHatch;
+import ggfab.mte.MTELinkedInputBus;
 import gregtech.api.enums.ItemList;
 import gregtech.api.interfaces.ITexture;
 import gregtech.api.metatileentity.implementations.MTEHatchEnergy;
@@ -43,6 +48,12 @@ import gregtech.api.metatileentity.implementations.MTEHatchInput;
 import gregtech.api.metatileentity.implementations.MTEHatchInputBus;
 import gregtech.api.metatileentity.implementations.MTEHatchInputBusDebug;
 import gregtech.api.metatileentity.implementations.MTEHatchInputDebug;
+import gregtech.api.metatileentity.implementations.MTEHatchMultiInput;
+import gregtech.api.metatileentity.implementations.MTEHatchQuadrupleHumongous;
+import gregtech.common.tileentities.machines.MTEHatchInputBusME;
+import gregtech.common.tileentities.machines.MTEHatchInputME;
+import gregtech.common.tileentities.machines.StockingGridFixture;
+import gtPlusPlus.xmod.gregtech.api.metatileentity.implementations.MTEHatchSuperBusInput;
 import tectech.thing.metaTileEntity.hatch.MTEHatchCreativeMaintenance;
 
 /** Actual fixed-version hatch classes and public callbacks, without World or a rendered structure. */
@@ -476,5 +487,210 @@ public final class DebugHatchCompatibilityTest {
         assertThrows(
             UnsupportedOperationException.class,
             () -> LocalStartResources.ordinary(Collections.emptyList(), Collections.singletonList(unknown)));
+    }
+
+    private static MeteoriteExcavation controller() {
+        MeteoriteExcavation machine = (MeteoriteExcavation) prototype.newMetaEntity(null);
+        new PublicTileFixture().bind(machine);
+        return machine;
+    }
+
+    private static MTEHatchInputBusME stockingBus(StockingGridFixture grid, boolean advanced) {
+        var bus = new MTEHatchInputBusME(
+            "stocking_bus",
+            advanced,
+            advanced ? 6 : 4,
+            new String[0],
+            new ITexture[0][][]);
+        new PublicTileFixture().bind(bus);
+        grid.attach(bus);
+        bus.setSlotConfig(0, new ItemStack(focus));
+        return bus;
+    }
+
+    private static MTEHatchInputME stockingHatch(StockingGridFixture grid, boolean advanced) {
+        var hatch = new MTEHatchInputME(
+            "stocking_hatch",
+            advanced,
+            advanced ? 9 : 8,
+            new String[0],
+            new ITexture[0][][]);
+        new PublicTileFixture().bind(hatch);
+        grid.attach(hatch);
+        hatch.setSlotConfig(15, new FluidStack(drilling, 1));
+        return hatch;
+    }
+
+    @Test
+    public void nativeStockingInputsRevalidateAndCommitOnce() throws Exception {
+        if (delegated("nativeStockingInputsRevalidateAndCommitOnce")) return;
+        HeadlessForgeFixture.initializeStorageApi();
+        stockingTiersShareStockAndCommitTheNativeDeltaOnce();
+        stockingChangesAndSharedPowerShortageRejectBeforePayment();
+        independentGridsAndManualSlotContributeSeparateFocuses();
+        NativeInputChecksAssertions.compressedAndQuantumOffersMustMatchLiveAeSlots(new ItemStack(focus, 1024));
+    }
+
+    private void stockingTiersShareStockAndCommitTheNativeDeltaOnce() {
+        for (boolean advanced : new boolean[] { false, true }) {
+            var grid = new StockingGridFixture();
+            var machine = controller();
+            var bus = stockingBus(grid, advanced);
+            var second = stockingBus(grid, !advanced);
+            var hatch = stockingHatch(grid, advanced);
+            var duplicate = stockingHatch(grid, !advanced);
+            bus.setSlotConfig(15, new ItemStack(focus));
+            bus.mInventory[bus.getManualSlot()] = new ItemStack(focus, 2);
+            bus.mInventory[bus.getCircuitSlot()] = new ItemStack(focus, 50);
+            var buses = Arrays.<MTEHatchInputBus>asList(bus, second);
+            var hatches = Arrays.<MTEHatchInput>asList(hatch, duplicate);
+            for (var b : buses) assertTrue(machine.addInputBusToMachineList(b.getBaseMetaTileEntity(), 50));
+            for (var h : hatches) assertTrue(machine.addInputHatchToMachineList(h.getBaseMetaTileEntity(), 50));
+            machine.startRecipeProcessing();
+            assertEquals(16, LocalStartResources.recipeCircuitSlot(bus));
+            assertEquals(10, bus.getStackInSlot(0).stackSize);
+            var resources = LocalStartResources.ordinary(buses, hatches);
+            var snapshot = resources.capture(ItemIdentity.focusSignature(new ItemStack(focus)));
+            assertEquals(12, snapshot.focuses());
+            assertEquals(1000, snapshot.drillingLiters());
+            var network = new Network();
+            var prepared = plan(resources, network);
+            assertNotNull(prepared);
+            assertEquals(ProcessFailure.NONE, prepared.start());
+            assertEquals(ProcessFailure.ALREADY_DECIDED, prepared.start());
+            assertEquals(1, network.charges);
+            assertEquals(88, network.amount);
+            assertEquals(10, grid.items);
+            assertEquals(1000, grid.liters);
+            assertEquals(7, bus.getStackInSlot(0).stackSize);
+            assertEquals(50, bus.getStackInSlot(16).stackSize);
+            assertEquals(2, bus.getStackInSlot(17).stackSize);
+            machine.updateSlots();
+            machine.endRecipeProcessing();
+            assertEquals(7, grid.items);
+            assertEquals(944, grid.liters);
+            assertEquals(1, grid.itemCharges);
+            assertEquals(1, grid.fluidCharges);
+            assertEquals(996, grid.power, 0);
+            assertEquals(1, bus.getSlotConfig(0).stackSize);
+            assertEquals(1, hatch.getSlotConfig(15).amount);
+        }
+    }
+
+    private void stockingChangesAndSharedPowerShortageRejectBeforePayment() {
+        for (int change = 0; change < 6; change++) {
+            var grid = new StockingGridFixture();
+            var bus = stockingBus(grid, true);
+            var hatch = stockingHatch(grid, false);
+            var real = fluid(20);
+            var machine = controller();
+            assertTrue(machine.addInputBusToMachineList(bus.getBaseMetaTileEntity(), 50));
+            assertTrue(machine.addInputHatchToMachineList(hatch.getBaseMetaTileEntity(), 50));
+            machine.startRecipeProcessing();
+            var network = new Network();
+            var prepared = plan(LocalStartResources.ordinary(List.of(bus), List.of(real, hatch)), network);
+            assertNotNull(prepared);
+            switch (change) {
+                case 0 -> grid.items = 2;
+                case 1 -> grid.liters = 35;
+                case 2 -> grid.power = 3;
+                case 3 -> grid.active = false;
+                case 4 -> hatch.setSlotConfig(15, new FluidStack(otherFluid, 1));
+                case 5 -> bus.setSlotConfig(0, new ItemStack(ore));
+            }
+            assertEquals(ProcessFailure.CONDITIONS_CHANGED, prepared.start());
+            machine.endRecipeProcessing();
+            assertEquals(0, network.charges);
+            assertEquals(20, real.getFluid().amount);
+            assertEquals(0, grid.itemCharges);
+            assertEquals(0, grid.fluidCharges);
+        }
+    }
+
+    private void independentGridsAndManualSlotContributeSeparateFocuses() {
+        var first = new StockingGridFixture();
+        var second = new StockingGridFixture();
+        first.items = 1;
+        second.items = 1;
+        var a = stockingBus(first, false);
+        var b = stockingBus(second, true);
+        b.mInventory[b.getManualSlot()] = new ItemStack(focus, 1);
+        var machine = controller();
+        assertTrue(machine.addInputBusToMachineList(a.getBaseMetaTileEntity(), 50));
+        assertTrue(machine.addInputBusToMachineList(b.getBaseMetaTileEntity(), 50));
+        machine.startRecipeProcessing();
+        var network = new Network();
+        var tank = fluid(100);
+        var prepared = plan(LocalStartResources.ordinary(List.of(a, b), List.of(tank)), network);
+        assertEquals(3, prepared.schedule().batch);
+        assertEquals(ProcessFailure.NONE, prepared.start());
+        machine.updateSlots();
+        machine.endRecipeProcessing();
+        assertEquals(0, first.items);
+        assertEquals(0, second.items);
+        assertEquals(44, tank.getFluid().amount);
+        assertEquals(1, network.charges);
+        assertNull(b.mInventory[b.getManualSlot()]);
+    }
+
+    @Test
+    public void superBusLastSlotAndUnlinkedBusRespectCircuitBoundaries() throws Exception {
+        if (delegated("superBusLastSlotAndUnlinkedBusRespectCircuitBoundaries")) return;
+        var large = new MTEHatchSuperBusInput("super", 5, new String[0], new ITexture[0][][]);
+        var linked = new MTELinkedInputBus("linked", 5, new String[0], new ITexture[0][][]);
+        new PublicTileFixture().bind(large);
+        new PublicTileFixture().bind(linked);
+        int last = large.getCircuitSlot() - 1;
+        large.mInventory[last] = new ItemStack(focus, 3);
+        large.mInventory[last + 1] = new ItemStack(focus, 60);
+        linked.mInventory[0] = new ItemStack(focus, 50);
+        linked.startRecipeProcessing();
+        var resources = LocalStartResources.ordinary(List.of(large, linked), List.of(fluid(100)));
+        assertEquals(
+            3,
+            resources.capture(ItemIdentity.focusSignature(new ItemStack(focus)))
+                .focuses());
+        assertEquals(ProcessFailure.NONE, plan(resources, new Network()).start());
+        assertEquals(0, large.mInventory[last].stackSize);
+        assertEquals(60, large.mInventory[last + 1].stackSize);
+        assertEquals(50, linked.mInventory[0].stackSize);
+        assertTrue(
+            linked.endRecipeProcessing(controller())
+                .wasSuccessful());
+    }
+
+    @Test
+    public void humongousAndMultiTankHatchesUseAllPhysicalTanksAndLongTotals() throws Exception {
+        if (delegated("humongousAndMultiTankHatchesUseAllPhysicalTanksAndLongTotals")) return;
+        var machine = controller();
+        var huge = new MTEHumongousInputHatch("huge", 13, new String[0], new ITexture[0][][]);
+        var quad = new MTEHatchMultiInput("quad", 4, 5, new String[0], new ITexture[0][][]);
+        var giantQuad = new MTEHatchQuadrupleHumongous("giant_quad", 4, 13, new String[0], new ITexture[0][][]);
+        var hatches = List.<MTEHatchInput>of(huge, quad, giantQuad);
+        for (var hatch : hatches)
+            assertTrue(machine.addInputHatchToMachineList(new PublicTileFixture().bind(hatch), 50));
+        huge.mFluid = new FluidStack(drilling, 2_000_000_000);
+        quad.setFluid(new FluidStack(otherFluid, 500), 0);
+        quad.setFluid(new FluidStack(drilling, 32), 3);
+        giantQuad.setFluid(new FluidStack(drilling, 500_000_000), 2);
+        var resources = LocalStartResources.ordinary(List.of(debug(4, true)), hatches);
+        var snapshot = resources.capture(ItemIdentity.focusSignature(new ItemStack(focus)));
+        assertEquals(2_500_000_032L, snapshot.drillingLiters());
+        var debit = snapshot.prepareDebit(1, 2_400_000_032L);
+        assertTrue(debit.unchanged());
+        debit.apply();
+        assertEquals(0, huge.mFluid.amount);
+        assertEquals(500, quad.getFluid(0).amount);
+        assertEquals(0, quad.getFluid(3).amount);
+        assertEquals(100_000_000, giantQuad.getFluid(2).amount);
+        var network = new Network();
+        var prepared = plan(resources, network);
+        giantQuad.setFluid(
+            giantQuad.getFluid(2)
+                .copy(),
+            2);
+        assertEquals(ProcessFailure.CONDITIONS_CHANGED, prepared.start());
+        assertEquals(0, network.charges);
+        assertEquals(100_000_000, giantQuad.getFluid(2).amount);
     }
 }

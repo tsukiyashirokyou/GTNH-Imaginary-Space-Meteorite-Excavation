@@ -21,6 +21,50 @@ public final class HeadlessForgeFixture {
         return HeadlessForgeFixture.class.getClassLoader() instanceof LaunchClassLoader;
     }
 
+    /** AE2's Platform needs Loader.isModLoaded. Stop after FML creates its mod index, before classpath discovery. */
+    public static void initializeStorageApi() {
+        if (!inside()) throw new IllegalStateException("Isolated test loader required");
+        var out = System.out;
+        var err = System.err;
+        try {
+            cpw.mods.fml.common.Loader.instance()
+                .loadMods();
+            throw new AssertionError("Unexpected classpath discovery");
+        } catch (IndexReady expected) {
+            cpw.mods.fml.server.FMLServerHandler.instance();
+            appeng.core.AEConfig.instance = new appeng.core.AEConfig(
+                new File(
+                    cpw.mods.fml.common.Loader.instance()
+                        .getConfigDir(),
+                    "ae-test.cfg"));
+            // AEApi builds its block/item definitions and registers entities when the first AE stack is made.
+            var metadata = new cpw.mods.fml.common.ModMetadata();
+            metadata.modId = appeng.core.AppEng.MOD_ID;
+            cpw.mods.fml.common.Loader.instance()
+                .getActiveModList()
+                .add(new cpw.mods.fml.common.DummyModContainer(metadata) {
+
+                    @Override
+                    public Object getMod() {
+                        return appeng.core.AppEng.instance();
+                    }
+                });
+        } finally {
+            System.setOut(out);
+            System.setErr(err);
+        }
+    }
+
+    private static final class IndexReady extends Error {
+    }
+
+    public static final class StopBeforeDiscovery {
+
+        public StopBeforeDiscovery() {
+            throw new IndexReady();
+        }
+    }
+
     public static synchronized void run(String testClass, String method) throws Exception {
         Set<URL> urls = new LinkedHashSet<>();
         for (ClassLoader current = HeadlessForgeFixture.class.getClassLoader(); current
@@ -49,10 +93,15 @@ public final class HeadlessForgeFixture {
             File home = Files.createTempDirectory(new File("build").toPath(), "headless-forge-")
                 .toFile();
             Class<?> fml = Class.forName("cpw.mods.fml.common.Loader", true, loader);
-            Object[] data = { "7", "99", "40", "1614", "1.7.10", "test", home, new ArrayList<String>() };
+            ArrayList<String> containers = new ArrayList<>();
+            containers.add(StopBeforeDiscovery.class.getName());
+            Object[] data = { "7", "99", "40", "1614", "1.7.10", "test", home, containers };
             // Reflection invokes public entry points on classes in the isolated loader; no fields are bypassed.
             fml.getMethod("injectData", Object[].class)
                 .invoke(null, new Object[] { data });
+            Class.forName("cpw.mods.fml.relauncher.HeadlessServerSide", true, loader)
+                .getMethod("initialize", File.class)
+                .invoke(null, home);
             Class<?> tests = Class.forName(testClass, true, loader);
             tests.getMethod("registerTestFixtures")
                 .invoke(null);
