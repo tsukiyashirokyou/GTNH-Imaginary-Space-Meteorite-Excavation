@@ -3,6 +3,17 @@ tasks.matching { it.name == 'shadeDowngradedApi' }.configureEach {
     shadePath = 'com/kyou/imaginaryspacemeteoriteexcavation/internal/jvmdg/'
 }
 
+// Only the reobfuscated release belongs in build/libs.
+def developmentArchives = layout.buildDirectory.dir('tmp/archives')
+tasks.withType(Jar).configureEach {
+    if (name in ['jar', 'downgradeJar', 'shadeDowngradedApi', 'sourcesJar']) {
+        destinationDirectory.set(developmentArchives)
+    }
+}
+tasks.named('reobfJar') {
+    destinationDirectory.set(layout.buildDirectory.dir('libs'))
+}
+
 // Release isolated Forge/AE2 registries between groups of tests without raising the worker heap limit.
 tasks.named('test', Test) {
     forkEvery = 8

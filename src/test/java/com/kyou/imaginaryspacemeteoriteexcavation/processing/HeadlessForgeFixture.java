@@ -12,6 +12,8 @@ import java.util.Set;
 import net.minecraft.launchwrapper.Launch;
 import net.minecraft.launchwrapper.LaunchClassLoader;
 
+import org.junit.rules.TemporaryFolder;
+
 /** Test-only public class-loader/Loader.injectData bridge. No transformers or private access. */
 public final class HeadlessForgeFixture {
 
@@ -84,24 +86,29 @@ public final class HeadlessForgeFixture {
         LaunchClassLoader original = Launch.classLoader;
         ClassLoader context = Thread.currentThread()
             .getContextClassLoader();
+        TemporaryFolder home = TemporaryFolder.builder()
+            .parentFolder(
+                Files.createDirectories(new File("build/tmp").toPath())
+                    .toFile())
+            .assureDeletion()
+            .build();
+        home.create();
         try (LaunchClassLoader loader = new LaunchClassLoader(urls.toArray(new URL[0]))) {
             loader.addClassLoaderExclusion("org.junit.");
             loader.addClassLoaderExclusion("org.hamcrest.");
             Launch.classLoader = loader;
             Thread.currentThread()
                 .setContextClassLoader(loader);
-            File home = Files.createTempDirectory(new File("build").toPath(), "headless-forge-")
-                .toFile();
             Class<?> fml = Class.forName("cpw.mods.fml.common.Loader", true, loader);
             ArrayList<String> containers = new ArrayList<>();
             containers.add(StopBeforeDiscovery.class.getName());
-            Object[] data = { "7", "99", "40", "1614", "1.7.10", "test", home, containers };
+            Object[] data = { "7", "99", "40", "1614", "1.7.10", "test", home.getRoot(), containers };
             // Reflection invokes public entry points on classes in the isolated loader; no fields are bypassed.
             fml.getMethod("injectData", Object[].class)
                 .invoke(null, new Object[] { data });
             Class.forName("cpw.mods.fml.relauncher.HeadlessServerSide", true, loader)
                 .getMethod("initialize", File.class)
-                .invoke(null, home);
+                .invoke(null, home.getRoot());
             Class<?> tests = Class.forName(testClass, true, loader);
             tests.getMethod("registerTestFixtures")
                 .invoke(null);
@@ -118,6 +125,7 @@ public final class HeadlessForgeFixture {
             Launch.classLoader = original;
             Thread.currentThread()
                 .setContextClassLoader(context);
+            home.delete();
         }
     }
 }
